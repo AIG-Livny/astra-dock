@@ -23,7 +23,9 @@ export INSIDE_PATH=/inside
 # Префикс используется для докер контейнеров и образов
 export PREFIX=astra
 
-# Имя выводится, например, в хелпе
+# Имя приложения/команды - это "x" в "x-dock". По нему dock ставится в систему:
+# симлинк ~/.local/bin/$APP_NAME-dock и файл bash-completion $APP_NAME-dock (completion.template),
+# плюс выводится в help/install/uninstall. Может отличаться от PREFIX (там - docker-неймспейс, тут - имя команды).
 export APP_NAME=astra
 
 # Путь где будут лежать исходники проекта внутри контейнера
