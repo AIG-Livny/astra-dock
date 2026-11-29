@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+
+import argparse
+import os
+import sys
+
+ENCODING = 'cp866'
+
+def cmd_read(args):
+    if not os.path.exists(args.file):
+        print(f"Error: File '{args.file}' not found.", file=sys.stderr)
+        sys.exit(1)
+    with open(args.file, 'r', encoding=ENCODING, errors='replace') as f:
+        lines = f.readlines()
+
+    total = len(lines)
+    start = max(1, args.start) if args.start else 1
+    end = min(total, args.end) if args.end else total
+
+    for i in range(start - 1, end):
+        line_num = f"{i + 1:4d} | " if args.numbers else ""
+        print(f"{line_num}{lines[i]}", end='')
+    if lines and not lines[end - 1].endswith('\n'):
+        print()
+
+def cmd_write(args):
+    content = sys.stdin.read() if args.stdin else args.content
+    if content is None:
+        print("Error: Provide --content or --stdin.", file=sys.stderr)
+        sys.exit(1)
+    try:
+        encoded = content.encode(ENCODING)
+    except UnicodeEncodeError as e:
+        print(f"Encoding Error: Character cannot be represented in CP866: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    os.makedirs(os.path.dirname(os.path.abspath(args.file)), exist_ok=True)
+    with open(args.file, 'wb') as f:
+        f.write(encoded)
+    print(f"Successfully wrote {len(encoded)} bytes to '{args.file}' in CP866.")
+
+def cmd_replace(args):
+    if not os.path.exists(args.file):
+        print(f"Error: File '{args.file}' not found.", file=sys.stderr)
+        sys.exit(1)
+
+    with open(args.file, 'r', encoding=ENCODING) as f:
+        text = f.read()
+
+    if args.stdin_payload:
+        payload = sys.stdin.read()
+        if '<<<SEARCH>>>' not in payload or '<<<REPLACE>>>' not in payload:
+            print("Error: Stdin payload must contain <<<SEARCH>>> and <<<REPLACE>>> markers.", file=sys.stderr)
+            sys.exit(1)
+        parts = payload.split('<<<REPLACE>>>')
+        search_str = parts[0].replace('<<<SEARCH>>>', '', 1)
+        replace_str = parts[1]
+
+        if search_str.startswith('\n'): search_str = search_str[1:]
+        if search_str.endswith('\n'): search_str = search_str[:-1]
+        if replace_str.startswith('\n'): replace_str = replace_str[1:]
+        if replace_str.endswith('\n'): replace_str = replace_str[:-1]
+    else:
+        search_str = args.search
+        replace_str = args.replace
+
+    count = text.count(search_str)
+    if count == 0:
+        print("Error: Search block not found in file.", file=sys.stderr)
+        sys.exit(1)
+    if count > 1 and not args.all:
+        print(f"Error: Search block found {count} times. Provide more context or use --all.", file=sys.stderr)
+        sys.exit(1)
+
+    new_text = text.replace(search_str, replace_str) if args.all else text.replace(search_str, replace_str, 1)
+
+    try:
+        encoded = new_text.encode(ENCODING)
+    except UnicodeEncodeError as e:
+        print(f"Encoding Error: Replacement contains non-CP866 characters: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    with open(args.file, 'wb') as f:
+        f.write(encoded)
+    print(f"Successfully updated '{args.file}' (replacements: {count if args.all else 1}).")
+
+def cmd_grep(args):
+    pattern = args.pattern if args.case_sensitive else args.pattern.lower()
+    targets = []
+    if os.path.isfile(args.path):
+        targets.append(args.path)
+    else:
+        for root, _, files in os.walk(args.path):
+            for file in files:
+                if not args.ext or file.endswith(tuple(args.ext.split(','))):
+                    targets.append(os.path.join(root, file))
+
+    for filepath in sorted(targets):
+        try:
+            with open(filepath, 'r', encoding=ENCODING) as f:
+                for idx, line in enumerate(f, 1):
+                    haystack = line if args.case_sensitive else line.lower()
+                    if pattern in haystack:
+                        print(f"{filepath}:{idx}: {line.rstrip()}")
+        except Exception:
+            continue
+
+def main():
+    parser = argparse.ArgumentParser(description="Seamless CP866 file manager for AI agents.")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # read
+    p_read = subparsers.add_parser("read", help="Read CP866 file as UTF-8")
+    p_read.add_argument("file", help="Path to file")
+    p_read.add_argument("--start", type=int, help="Start line (1-based)")
+    p_read.add_argument("--end", type=int, help="End line (1-based)")
+    p_read.add_argument("-n", "--numbers", action="store_true", help="Show line numbers")
+    p_read.set_defaults(func=cmd_read)
+
+    # write
+    p_write = subparsers.add_parser("write", help="Write UTF-8 input to CP866 file")
+    p_write.add_argument("file", help="Path to file")
+    p_write.add_argument("--content", help="String content to write")
+    p_write.add_argument("--stdin", action="store_true", help="Read content from stdin")
+    p_write.set_defaults(func=cmd_write)
+
+    # replace
+    p_rep = subparsers.add_parser("replace", help="Search and replace text in CP866 file")
+    p_rep.add_argument("file", help="Path to file")
+    p_rep.add_argument("--search", help="Exact text to find")
+    p_rep.add_argument("--replace", help="Text to replace with")
+    p_rep.add_argument("--stdin-payload", action="store_true", help="Read <<<SEARCH>>> and <<<REPLACE>>> from stdin")
+    p_rep.add_argument("--all", action="store_true", help="Replace all occurrences")
+    p_rep.set_defaults(func=cmd_replace)
+
+    # grep
+    p_grep = subparsers.add_parser("grep", help="Search text across CP866 files")
+    p_grep.add_argument("pattern", help="Substring to search")
+    p_grep.add_argument("path", default=".", nargs="?", help="File or directory path")
+    p_grep.add_argument("--ext", help="Comma-separated extensions (e.g. .pas,.prg,.txt)")
+    p_grep.add_argument("-c", "--case-sensitive", action="store_true", help="Case sensitive search")
+    p_grep.set_defaults(func=cmd_grep)
+
+    args = parser.parse_args()
+    args.func(args)
+
+if __name__ == "__main__":
+    main()
