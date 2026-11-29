@@ -79,11 +79,21 @@ ins(){
     )
   fi
 
+  # Папки из VOLUMES_LIST подключаем в корень контейнера под именем папки (/<basename>).
+  # Подключаются только те пути, которые реально существуют на хосте.
+  if [[ "${#VOLUMES_LIST[@]}" -gt 0 ]]; then
+    for vol in "${VOLUMES_LIST[@]}"; do
+      if [[ -e "$vol" ]]; then
+        docker_run_args+=("-v" "$vol:/$(basename "$vol")")
+      fi
+    done
+  fi
+
   ENV_ID=$(docker "${docker_run_args[@]}" "$IMAGE_NAME")
-  
+
   # Если контейнер запустился, не нужно чистить базы
   trap - EXIT
-  
+
   PORTS=$(docker port $ENV_ID | tr '\n' ' ')
 
   PG_CONNECT_STRING="postgresql://astra_trunk:trunk@$PG_IP:5432/astra_trunk"
@@ -156,6 +166,7 @@ _run_oracle(){
   -l $PREFIX.instance=$INSTANCE_NO \
   -l $PREFIX.path=$APP_PATH \
   -l $PREFIX \
+  --cpuset-cpus=0-7 \
   $IMAGE_ORACLE
 }
 

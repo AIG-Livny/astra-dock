@@ -32,6 +32,13 @@ export APP_SRC_PATH=/astra
 # Путь где будет запускаться приложение
 export APP_RUN_PATH=/opt/astra/RUN
 
+# Список путей на хосте, которые будут подключены в корень docker контейнера
+# (каждая папка монтируется в корень контейнера под своим именем: /<basename пути>).
+# Пути, которых нет на хосте, при запуске пропускаются.
+# Пример: export VOLUMES_LIST=(/home/user/data /opt/some-tool)
+#   смонтирует /home/user/data -> /data, /opt/some-tool -> /some-tool
+export VOLUMES_LIST=(~/dev/astra-context)
+
 # Устанавливать VSCode Server и какой? Если в системе есть VSCode то будет взята его версия, иначе версия по умолчанию
 # Чтобы вообще не устанавливать сервер, закомментируйте строку ниже
-export VSCODE_COMMIT_DEFAULT=6f17636121051a53c88d3e605c491d22af2ba755
+export VSCODE_COMMIT_DEFAULT=df53daabb18cd157bdb08c7f01c34df936cf12f4
