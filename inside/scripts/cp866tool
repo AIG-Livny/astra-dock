@@ -1,15 +1,35 @@
 #!/usr/bin/env python3
-
 import argparse
 import os
 import sys
+import re
 
 ENCODING = 'cp866'
+
+# Игнорируемые директории и бинарные расширения
+IGNORE_DIRS = {'.git', '.svn', '.hg', 'build', 'cmake-build-debug', 'cmake-build-release', 'CMakeFiles', '__pycache__', 'node_modules'}
+BINARY_EXTS = {'.o', '.a', '.so', '.dll', '.exe', '.bin', '.obj', '.lib', '.pdb', '.idb', '.pch', '.zip', '.tar', '.gz', '.png', '.jpg', '.pdf', '.db', '.sqlite'}
+
+def is_binary_file(filepath):
+    if os.path.splitext(filepath)[1].lower() in BINARY_EXTS:
+        return True
+    try:
+        with open(filepath, 'rb') as f:
+            chunk = f.read(8192)
+            if b'\x00' in chunk:
+                return True
+    except Exception:
+        return True
+    return False
 
 def cmd_read(args):
     if not os.path.exists(args.file):
         print(f"Error: File '{args.file}' not found.", file=sys.stderr)
         sys.exit(1)
+    if is_binary_file(args.file):
+        print(f"Error: '{args.file}' appears to be a binary file. Aborting read.", file=sys.stderr)
+        sys.exit(1)
+
     with open(args.file, 'r', encoding=ENCODING, errors='replace') as f:
         lines = f.readlines()
 
@@ -43,36 +63,48 @@ def cmd_replace(args):
     if not os.path.exists(args.file):
         print(f"Error: File '{args.file}' not found.", file=sys.stderr)
         sys.exit(1)
+    if is_binary_file(args.file):
+        print(f"Error: '{args.file}' appears to be a binary file. Aborting replace.", file=sys.stderr)
+        sys.exit(1)
 
     with open(args.file, 'r', encoding=ENCODING) as f:
         text = f.read()
 
+    pairs = []
     if args.stdin_payload:
         payload = sys.stdin.read()
         if '<<<SEARCH>>>' not in payload or '<<<REPLACE>>>' not in payload:
             print("Error: Stdin payload must contain <<<SEARCH>>> and <<<REPLACE>>> markers.", file=sys.stderr)
             sys.exit(1)
-        parts = payload.split('<<<REPLACE>>>')
-        search_str = parts[0].replace('<<<SEARCH>>>', '', 1)
-        replace_str = parts[1]
 
-        if search_str.startswith('\n'): search_str = search_str[1:]
-        if search_str.endswith('\n'): search_str = search_str[:-1]
-        if replace_str.startswith('\n'): replace_str = replace_str[1:]
-        if replace_str.endswith('\n'): replace_str = replace_str[:-1]
+        blocks = payload.split('<<<SEARCH>>>')[1:]
+        for b in blocks:
+            if '<<<REPLACE>>>' not in b:
+                print("Error: Each <<<SEARCH>>> block must have a matching <<<REPLACE>>> marker.", file=sys.stderr)
+                sys.exit(1)
+            s_part, r_part = b.split('<<<REPLACE>>>', 1)
+            if s_part.startswith('\n'): s_part = s_part[1:]
+            if s_part.endswith('\n'): s_part = s_part[:-1]
+            if r_part.startswith('\n'): r_part = r_part[1:]
+            if r_part.endswith('\n'): r_part = r_part[:-1]
+            pairs.append((s_part, r_part))
     else:
-        search_str = args.search
-        replace_str = args.replace
+        pairs.append((args.search, args.replace))
 
-    count = text.count(search_str)
-    if count == 0:
-        print("Error: Search block not found in file.", file=sys.stderr)
-        sys.exit(1)
-    if count > 1 and not args.all:
-        print(f"Error: Search block found {count} times. Provide more context or use --all.", file=sys.stderr)
-        sys.exit(1)
+    new_text = text
+    total_replacements = 0
 
-    new_text = text.replace(search_str, replace_str) if args.all else text.replace(search_str, replace_str, 1)
+    for idx, (search_str, replace_str) in enumerate(pairs, 1):
+        count = new_text.count(search_str)
+        if count == 0:
+            print(f"Error (block #{idx}): Search block not found in file. Aborting all changes.", file=sys.stderr)
+            sys.exit(1)
+        if count > 1 and not args.all:
+            print(f"Error (block #{idx}): Search block found {count} times. Provide more surrounding lines for context or use --all. Aborting all changes.", file=sys.stderr)
+            sys.exit(1)
+
+        new_text = new_text.replace(search_str, replace_str) if args.all else new_text.replace(search_str, replace_str, 1)
+        total_replacements += count if args.all else 1
 
     try:
         encoded = new_text.encode(ENCODING)
@@ -82,26 +114,59 @@ def cmd_replace(args):
 
     with open(args.file, 'wb') as f:
         f.write(encoded)
-    print(f"Successfully updated '{args.file}' (replacements: {count if args.all else 1}).")
+    print(f"Successfully updated '{args.file}' ({total_replacements} replacement(s) applied).")
 
 def cmd_grep(args):
-    pattern = args.pattern if args.case_sensitive else args.pattern.lower()
-    targets = []
-    if os.path.isfile(args.path):
-        targets.append(args.path)
+    flags = 0 if args.case_sensitive else re.IGNORECASE
+    if args.fixed_strings:
+        regex = re.compile(re.escape(args.pattern), flags)
     else:
-        for root, _, files in os.walk(args.path):
-            for file in files:
-                if not args.ext or file.endswith(tuple(args.ext.split(','))):
-                    targets.append(os.path.join(root, file))
+        # Поддержка синтаксиса базового grep (\|, \(, \)), который часто используют ИИ
+        pat = args.pattern.replace(r'\|', '|').replace(r'\(', '(').replace(r'\)', ')')
+        try:
+            regex = re.compile(pat, flags)
+        except re.error:
+            regex = re.compile(re.escape(args.pattern), flags)
+
+    targets = []
+    paths = args.paths if args.paths else ["."]
+
+    for p in paths:
+        if os.path.isfile(p):
+            if is_binary_file(p):
+                print(f"Warning: '{p}' appears to be a binary file. Skipping.", file=sys.stderr)
+                continue
+            targets.append(p)
+        elif os.path.isdir(p):
+            for root, dirs, files in os.walk(p):
+                dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
+                for file in files:
+                    if not args.ext or file.endswith(tuple(args.ext.split(','))):
+                        targets.append(os.path.join(root, file))
+        else:
+            print(f"Warning: Path '{p}' not found. Skipping.", file=sys.stderr)
+
+    matches_count = 0
+    max_matches = args.max_matches
 
     for filepath in sorted(targets):
+        if is_binary_file(filepath):
+            continue
         try:
             with open(filepath, 'r', encoding=ENCODING) as f:
                 for idx, line in enumerate(f, 1):
-                    haystack = line if args.case_sensitive else line.lower()
-                    if pattern in haystack:
+                    if regex.search(line):
+                        if args.files_with_matches:
+                            print(filepath)
+                            matches_count += 1
+                            break
+
                         print(f"{filepath}:{idx}: {line.rstrip()}")
+                        matches_count += 1
+
+                        if matches_count >= max_matches:
+                            print(f"\n[Warning: Output truncated at {max_matches} matches. Narrow your search or use --ext / -l / --max-matches.]")
+                            return
         except Exception:
             continue
 
@@ -136,9 +201,16 @@ def main():
     # grep
     p_grep = subparsers.add_parser("grep", help="Search text across CP866 files")
     p_grep.add_argument("pattern", help="Substring to search")
-    p_grep.add_argument("path", default=".", nargs="?", help="File or directory path")
-    p_grep.add_argument("--ext", help="Comma-separated extensions (e.g. .pas,.prg,.txt)")
+    p_grep.add_argument("paths", nargs="*", help="File(s) or directory(ies) to search (default: current dir)")
+    p_grep.add_argument("--ext", help="Comma-separated extensions (e.g. .cc,.h,.cpp)")
     p_grep.add_argument("-c", "--case-sensitive", action="store_true", help="Case sensitive search")
+    p_grep.add_argument("-n", "--line-number", action="store_true", help="Show line numbers (enabled by default)")
+    p_grep.add_argument("-i", "--ignore-case", action="store_true", help="Ignore case (enabled by default)")
+    p_grep.add_argument("-r", "--recursive", action="store_true", help="Recursive search (enabled by default)")
+    p_grep.add_argument("-l", "--files-with-matches", action="store_true", help="Print only names of files with matches")
+    p_grep.add_argument("-m", "--max-matches", type=int, default=100, help="Limit total output matches (default: 100)")
+    p_grep.add_argument("-E", "--extended-regexp", action="store_true", help="Regex search (enabled by default)")
+    p_grep.add_argument("-F", "--fixed-strings", action="store_true", help="Interpret pattern as literal substring")
     p_grep.set_defaults(func=cmd_grep)
 
     args = parser.parse_args()
