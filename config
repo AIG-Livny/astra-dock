@@ -23,6 +23,9 @@ export INSIDE_PATH=/inside
 # Префикс используется для докер контейнеров и образов
 export PREFIX=astra
 
+# Название оптимизированного образа Oracle (строится из IMAGE_ORACLE при первом запуске)
+export IMAGE_ORACLE_OPTIMIZED=$PREFIX-ora-image
+
 # Имя приложения/команды - это "x" в "x-dock". По нему dock ставится в систему:
 # симлинк ~/.local/bin/$APP_NAME-dock и файл bash-completion $APP_NAME-dock (completion.template),
 # плюс выводится в help/install/uninstall. Может отличаться от PREFIX (там - docker-неймспейс, тут - имя команды).

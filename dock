@@ -152,9 +152,21 @@ _run_postgres(){
   $IMAGE_POSTGRES
 }
 
+_build_optimized_oracle(){
+  echo "  → Оптимизированный образ Oracle не найден." >&2
+  echo "  → Собираю из $IMAGE_ORACLE (один раз, это займёт ~5-10 мин)" >&2
+  DIR=$(dirname $(readlink -f $0))
+  $DIR/optimize_oracle.sh >&2
+}
+
 _run_oracle(){
   INSTANCE_NO=$1
   APP_PATH=$2
+
+  # Проверяем наличие оптимизированного образа
+  if [ -z "$(docker images -q $IMAGE_ORACLE_OPTIMIZED 2> /dev/null)" ]; then
+    _build_optimized_oracle
+  fi
 
   docker run -dt \
   --name $PREFIX-ora-$INSTANCE_NO \
@@ -167,7 +179,8 @@ _run_oracle(){
   -l $PREFIX.path=$APP_PATH \
   -l $PREFIX \
   --cpuset-cpus=0-7 \
-  $IMAGE_ORACLE
+  --shm-size=1g \
+  $IMAGE_ORACLE_OPTIMIZED
 }
 
 # Подключаем общую часть в самом конце.
