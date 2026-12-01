@@ -1,0 +1,27 @@
+#!/bin/bash
+#
+# astra-gdb-kill — tear down a debug session and report what is left.
+#   astra-gdb-kill            # kill tmux session "gdb"
+#   astra-gdb-kill -s mydbg   # kill a named session
+#   astra-gdb-kill --all      # also kill every gdb/gdbserver process
+#
+SESSION="gdb"
+ALL=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s) SESSION="$2"; shift 2 ;;
+    --all) ALL=1; shift ;;
+    *) shift ;;
+  esac
+done
+
+tmux kill-session -t "$SESSION" 2>/dev/null
+if [ "$ALL" = 1 ]; then
+  pkill -f 'gdbserver' 2>/dev/null
+  pkill -f '^gdb ' 2>/dev/null
+fi
+
+sleep 1
+echo "--- survivors ---"
+ps --no-headers -o pid,ppid,stat,comm,cmd -C gdb -C gdbserver -C astra 2>/dev/null | grep -v grep
+tmux ls 2>/dev/null || echo "no tmux sessions"

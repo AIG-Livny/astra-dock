@@ -1,0 +1,12 @@
+#!/bin/bash
+#
+# astra-gdb-out — print the tail of a running astra-gdb-test session's screen.
+#   astra-gdb-out              # last 100 lines of session "gdb"
+#   astra-gdb-out -s mydbg 300
+#
+SESSION="gdb"
+LINES=100
+if [ "${1:-}" = "-s" ]; then SESSION="$2"; shift 2; fi
+if [ -n "${1:-}" ]; then LINES="$1"; fi
+
+tmux capture-pane -pt "$SESSION" -S "-$LINES" 2>&1

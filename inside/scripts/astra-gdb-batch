@@ -1,0 +1,30 @@
+#!/bin/bash
+#
+# astra-gdb-batch — run a .ts test under gdb in non-interactive (batch) mode.
+#
+#   astra-gdb-batch <file>.ts [N] <gdb-script> [out-file]
+#
+# <gdb-script> is a gdb command file, sourced AFTER the AI gdb init
+# (/inside/scripts/astra-gdbinit.gdb), so `testline`, `pstr`, `pstr866`, the
+# rip::BaseParameter CP866 printer and `set pagination off` are already
+# available. Put breakpoints + `commands` blocks in it and end with `run`.
+#
+# Output goes to <out-file> (default /tmp/astra-gdb-batch.log): gdb's own
+# messages and the test's output are interleaved.
+#
+set -e
+
+TS="${1:?usage: astra-gdb-batch <file>.ts [N] <gdb-script> [out-file]}"
+N="${2:-}"
+SCRIPT="${3:?usage: astra-gdb-batch <file>.ts [N] <gdb-script> [out-file]}"
+OUT="${4:-/tmp/astra-gdb-batch.log}"
+SRC="${APP_SRC_PATH:-/astra}/src"
+
+cd "$SRC"
+rc=0
+XP_TESTING=1 LC_ALL=C LD_LIBRARY_PATH=.:libs:airimp:${ORACLE_HOME}/lib:${BOOST}/lib:${LD_LIBRARY_PATH} \
+  timeout "${GDB_TIMEOUT:-300}" gdb --nx -q -batch \
+    -ex 'source /inside/scripts/astra-gdbinit.gdb' \
+    -ex 'source '"$SCRIPT" \
+    --args ./astra ./astra.tcl -nosir -tscript "ts/$TS" $N > "$OUT" 2>&1 || rc=$?
+echo "exit=$rc out=$OUT"

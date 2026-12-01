@@ -1,0 +1,29 @@
+#!/bin/bash
+#
+# astra-gdb-test — start an Astra .ts test under gdb inside a detached tmux session.
+#
+#   astra-gdb-test pssweb/search_paxes.ts 2          # session "gdb"
+#   astra-gdb-test pssweb/search_paxes.ts 2 mydbg    # custom session name
+#
+# The session starts with gdb loaded and the inferior args set but NOT running,
+# so you can place breakpoints first. Drive it with:
+#   astra-gdb-send 'break pssweb_api.cc:5422'
+#   astra-gdb-send 'run'
+#   astra-gdb-out 40
+# Kill it with: astra-gdb-kill --all
+#
+set -e
+
+TS="${1:?usage: astra-gdb-test <file>.ts [N] [session]}"
+N="${2:-}"
+SESSION="${3:-gdb}"
+SRC="${APP_SRC_PATH:-/astra}/src"
+GDBINIT="/inside/scripts/astra-gdbinit.gdb"
+
+tmux kill-session -t "$SESSION" 2>/dev/null || true
+tmux new-session -d -s "$SESSION" -x 220 -y 50
+tmux send-keys -t "$SESSION" "cd $SRC" Enter
+tmux send-keys -t "$SESSION" \
+  "XP_TESTING=1 LC_ALL=C LD_LIBRARY_PATH=.:libs:airimp:${ORACLE_HOME}/lib:${BOOST}/lib:\$LD_LIBRARY_PATH gdb --nx -q -ex 'source $GDBINIT' --args ./astra ./astra.tcl -nosir -tscript ts/$TS $N" Enter
+
+echo "session '$SESSION' started (gdb loads the binary in ~25s; wait for the (gdb) prompt)"
