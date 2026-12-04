@@ -3,12 +3,28 @@ import argparse
 import os
 import sys
 import re
+import signal
+
+# Корректное завершение при обрыве конвейера (например, | head -5) без BrokenPipeError
+if hasattr(signal, 'SIGPIPE'):
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 ENCODING = 'cp866'
 
 # Игнорируемые директории и бинарные расширения
 IGNORE_DIRS = {'.git', '.svn', '.hg', 'build', 'cmake-build-debug', 'cmake-build-release', 'CMakeFiles', '__pycache__', 'node_modules'}
 BINARY_EXTS = {'.o', '.a', '.so', '.dll', '.exe', '.bin', '.obj', '.lib', '.pdb', '.idb', '.pch', '.zip', '.tar', '.gz', '.png', '.jpg', '.pdf', '.db', '.sqlite'}
+
+UTF8_DIRS = {'/astra-context'}
+
+def get_encoding(filepath):
+    abs_path = os.path.normpath(os.path.abspath(filepath))
+
+    for root_dir in UTF8_DIRS:
+        if abs_path == root_dir or abs_path.startswith(root_dir + os.sep):
+            return 'utf-8'
+
+    return ENCODING
 
 def is_binary_file(filepath):
     if os.path.splitext(filepath)[1].lower() in BINARY_EXTS:
@@ -30,7 +46,8 @@ def cmd_read(args):
         print(f"Error: '{args.file}' appears to be a binary file. Aborting read.", file=sys.stderr)
         sys.exit(1)
 
-    with open(args.file, 'r', encoding=ENCODING, errors='replace') as f:
+    enc = get_encoding(args.file)
+    with open(args.file, 'r', encoding=enc, errors='replace') as f:
         lines = f.readlines()
 
     total = len(lines)
@@ -48,16 +65,28 @@ def cmd_write(args):
     if content is None:
         print("Error: Provide --content or --stdin.", file=sys.stderr)
         sys.exit(1)
+
+    enc = get_encoding(args.file)
     try:
-        encoded = content.encode(ENCODING)
+        encoded = content.encode(enc)
     except UnicodeEncodeError as e:
         print(f"Encoding Error: Character cannot be represented in CP866: {e}", file=sys.stderr)
         sys.exit(1)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.file)), exist_ok=True)
-    with open(args.file, 'wb') as f:
-        f.write(encoded)
-    print(f"Successfully wrote {len(encoded)} bytes to '{args.file}' in CP866.")
+    mode = 'ab' if args.append else 'wb'
+
+    # При дописывании в непустой файл гарантируем перенос строки перед новым блоком
+    if args.append and os.path.exists(args.file) and os.path.getsize(args.file) > 0:
+        with open(args.file, 'rb') as f:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b'\n' and not content.startswith('\n'):
+                encoded = b'\n' + encoded
+
+    with open(args.file, mode) as f:
+         f.write(encoded)
+    action = "appended" if args.append else "wrote"
+    print(f"Successfully {action} {len(encoded)} bytes to '{args.file}' in {enc.upper()}.")
 
 def cmd_replace(args):
     if not os.path.exists(args.file):
@@ -67,7 +96,8 @@ def cmd_replace(args):
         print(f"Error: '{args.file}' appears to be a binary file. Aborting replace.", file=sys.stderr)
         sys.exit(1)
 
-    with open(args.file, 'r', encoding=ENCODING) as f:
+    enc = get_encoding(args.file)
+    with open(args.file, 'r', encoding=enc) as f:
         text = f.read()
 
     pairs = []
@@ -107,7 +137,7 @@ def cmd_replace(args):
         total_replacements += count if args.all else 1
 
     try:
-        encoded = new_text.encode(ENCODING)
+        encoded = new_text.encode(enc)
     except UnicodeEncodeError as e:
         print(f"Encoding Error: Replacement contains non-CP866 characters: {e}", file=sys.stderr)
         sys.exit(1)
@@ -115,6 +145,57 @@ def cmd_replace(args):
     with open(args.file, 'wb') as f:
         f.write(encoded)
     print(f"Successfully updated '{args.file}' ({total_replacements} replacement(s) applied).")
+
+def cmd_insert(args):
+    if not os.path.exists(args.file):
+        print(f"Error: File '{args.file}' not found.", file=sys.stderr)
+        sys.exit(1)
+    if is_binary_file(args.file):
+        print(f"Error: '{args.file}' appears to be a binary file. Aborting insert.", file=sys.stderr)
+        sys.exit(1)
+
+    content = sys.stdin.read() if args.stdin else args.content
+    if content is None:
+        print("Error: Provide --content or --stdin.", file=sys.stderr)
+        sys.exit(1)
+
+    # Убираем один завершающий перенос строки от heredoc, чтобы не плодить пустые строки,
+    # но гарантируем, что вставляемый блок закончится ровно одним \n
+    if content.endswith('\n'):
+        content = content[:-1]
+    insert_text = content + '\n'
+
+    enc = get_encoding(args.file)
+    try:
+        insert_text.encode(enc)
+    except UnicodeEncodeError as e:
+        print(f"Encoding Error: Content contains non-{enc.upper()} characters: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    with open(args.file, 'r', encoding=enc) as f:
+        lines = f.readlines()
+
+    total = len(lines)
+    if args.before is not None:
+        if args.before < 1 or args.before > total + 1:
+            print(f"Error: Line {args.before} is out of range (1..{total + 1}).", file=sys.stderr)
+            sys.exit(1)
+        idx = args.before - 1
+        pos_desc = f"before line {args.before}"
+    else:
+        if args.after < 0 or args.after > total:
+            print(f"Error: Line {args.after} is out of range (0..{total}).", file=sys.stderr)
+            sys.exit(1)
+        if args.after > 0 and lines and not lines[args.after - 1].endswith('\n'):
+            lines[args.after - 1] += '\n'
+        idx = args.after
+        pos_desc = f"after line {args.after}"
+
+    lines.insert(idx, insert_text)
+    with open(args.file, 'wb') as f:
+        f.write(''.join(lines).encode(enc))
+    print(f"Successfully inserted into '{args.file}' {pos_desc} in {enc.upper()}.")
+
 
 def cmd_grep(args):
     flags = 0 if args.case_sensitive else re.IGNORECASE
@@ -147,13 +228,16 @@ def cmd_grep(args):
             print(f"Warning: Path '{p}' not found. Skipping.", file=sys.stderr)
 
     matches_count = 0
-    max_matches = args.max_matches
+    # Если передан 1 конкретный файл, не ограничиваем 100 совпадениями (если -m не задан явно)
+    is_single_file = len(targets) == 1 and os.path.isfile(paths[0])
+    max_matches = args.max_matches if args.max_matches is not None else (10000 if is_single_file else 100)
 
     for filepath in sorted(targets):
         if is_binary_file(filepath):
             continue
+        enc = get_encoding(filepath)
         try:
-            with open(filepath, 'r', encoding=ENCODING) as f:
+            with open(filepath, 'r', encoding=enc) as f:
                 for idx, line in enumerate(f, 1):
                     if regex.search(line):
                         if args.files_with_matches:
@@ -161,11 +245,12 @@ def cmd_grep(args):
                             matches_count += 1
                             break
 
-                        print(f"{filepath}:{idx}: {line.rstrip()}")
+                        prefix = f"{idx}:" if (is_single_file and not args.with_filename) else f"{filepath}:{idx}:"
+                        print(f"{prefix}{line.rstrip()}")
                         matches_count += 1
 
                         if matches_count >= max_matches:
-                            print(f"\n[Warning: Output truncated at {max_matches} matches. Narrow your search or use --ext / -l / --max-matches.]")
+                            print(f"\n[Warning: Output truncated at {max_matches} matches. Narrow your search or use --ext / -l / -m.]")
                             return
         except Exception:
             continue
@@ -187,6 +272,7 @@ def main():
     p_write.add_argument("file", help="Path to file")
     p_write.add_argument("--content", help="String content to write")
     p_write.add_argument("--stdin", action="store_true", help="Read content from stdin")
+    p_write.add_argument("-a", "--append", action="store_true", help="Append to the end of file instead of overwriting")
     p_write.set_defaults(func=cmd_write)
 
     # replace
@@ -198,6 +284,16 @@ def main():
     p_rep.add_argument("--all", action="store_true", help="Replace all occurrences")
     p_rep.set_defaults(func=cmd_replace)
 
+    # insert
+    p_ins = subparsers.add_parser("insert", help="Insert lines at a specific line number")
+    p_ins.add_argument("file", help="Path to file")
+    pos_group = p_ins.add_mutually_exclusive_group(required=True)
+    pos_group.add_argument("-a", "--after", type=int, help="Insert after line N (1-based; 0 = top of file)")
+    pos_group.add_argument("-b", "--before", type=int, help="Insert before line N (1-based)")
+    p_ins.add_argument("--content", help="String content to insert")
+    p_ins.add_argument("--stdin", action="store_true", help="Read content from stdin")
+    p_ins.set_defaults(func=cmd_insert)
+
     # grep
     p_grep = subparsers.add_parser("grep", help="Search text across CP866 files")
     p_grep.add_argument("pattern", help="Substring to search")
@@ -208,7 +304,8 @@ def main():
     p_grep.add_argument("-i", "--ignore-case", action="store_true", help="Ignore case (enabled by default)")
     p_grep.add_argument("-r", "--recursive", action="store_true", help="Recursive search (enabled by default)")
     p_grep.add_argument("-l", "--files-with-matches", action="store_true", help="Print only names of files with matches")
-    p_grep.add_argument("-m", "--max-matches", type=int, default=100, help="Limit total output matches (default: 100)")
+    p_grep.add_argument("-m", "--max-matches", type=int, default=None, help="Limit total output matches (default: 100 for dirs, unlimited for single file)")
+    p_grep.add_argument("-H", "--with-filename", action="store_true", help="Always print filename prefix")
     p_grep.add_argument("-E", "--extended-regexp", action="store_true", help="Regex search (enabled by default)")
     p_grep.add_argument("-F", "--fixed-strings", action="store_true", help="Interpret pattern as literal substring")
     p_grep.set_defaults(func=cmd_grep)

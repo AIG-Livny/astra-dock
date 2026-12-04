@@ -6,7 +6,7 @@ DIR=$(dirname $(readlink -f $0))
 
 source $DIR/config
 
-INS_HELP="Запустить экземпляр. Требуется быть в папке с $APP_NAME для запуска"
+INS_HELP="Start an instance. Run it from the $APP_NAME folder"
 ins(){
   # Минимальная проверка, что находимся в папке приложения
   if [ ! -e "./buildFromScratch.sh" ]; then
@@ -133,7 +133,18 @@ ins(){
 
   # Открываем терминал в только что созданном контейнере. ID уже известен, поэтому не
   # используем term (он вычисляет экземпляр через getno и спотыкается о несколько экземпляров)
-  _open_term $ENV_ID
+  echo ""
+  echo "Instance started: $INSTANCE_NO (env $CONTAINER, pg $PREFIX-pg-$INSTANCE_NO, ora $PREFIX-ora-$INSTANCE_NO)"
+  echo "  Astra sources in $APP_SRC_PATH, run dir in $APP_RUN_PATH"
+  echo "  run one test:    $APP_NAME-dock exec $INSTANCE_NO astra-test pssweb/select_pax.ts"
+  echo "  environment shell: $APP_NAME-dock term $INSTANCE_NO"
+  echo "  stop the instance (env + bases): $APP_NAME-dock kill $INSTANCE_NO"
+
+  # Терминал открываем только при наличии TTY: без него docker exec ругается
+  # «the input device is not a TTY», хотя экземпляр уже готов к работе.
+  if [ -t 0 ] && [ -t 1 ]; then
+    _open_term $ENV_ID
+  fi
 }
 
 _run_postgres(){
@@ -153,8 +164,8 @@ _run_postgres(){
 }
 
 _build_optimized_oracle(){
-  echo "  → Оптимизированный образ Oracle не найден." >&2
-  echo "  → Собираю из $IMAGE_ORACLE (один раз, это займёт ~5-10 мин)" >&2
+  echo "  → Optimized Oracle image not found." >&2
+  echo "  → Building it from $IMAGE_ORACLE (once, takes ~5-10 min)" >&2
   DIR=$(dirname $(readlink -f $0))
   $DIR/optimize_oracle.sh >&2
 }

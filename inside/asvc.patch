@@ -1,0 +1,1225 @@
+diff --git a/src/pax_reader.cc b/src/pax_reader.cc
+index b563641d6..0d594325e 100644
+--- a/src/pax_reader.cc
++++ b/src/pax_reader.cc
+@@ -1102,8 +1102,7 @@ std::unique_ptr<DB::TQuery> getQueryCrsASVC(bool byPointId) {
+ 
+ void parseQueryCrsASVC(DB::TQuery& Qry, TPaxInfo& pax) {
+   pax.pax_id = PaxId_t(Qry.FieldAsInteger("pax_id"));
+-  pax.asvc = {CheckIn::TPaxASVCItem(), true};
+-  pax.asvc.value().item.fromDB(Qry);
++  pax.asvc.push_back({CheckIn::TPaxASVCItem().fromDB(Qry), true});
+ }
+ // END CrsASVC
+ 
+@@ -1138,8 +1137,7 @@ std::unique_ptr<DB::TQuery> getQueryRegASVC(bool byPointId) {
+ 
+ void parseQueryRegASVC(DB::TQuery& Qry, TPaxInfo& pax) {
+   pax.pax_id = PaxId_t(Qry.FieldAsInteger("pax_id"));
+-  pax.asvc = {CheckIn::TPaxASVCItem(), false};
+-  pax.asvc.value().item.fromDB(Qry);
++  pax.asvc.push_back({CheckIn::TPaxASVCItem().fromDB(Qry), false});
+ }
+ // END RegASVC
+ 
+@@ -3046,8 +3044,10 @@ void processSingleRemarks(TPaxInfo& pax) {
+       pax.rems.emplace_back(CheckIn::TPaxRemItem("DOCA", ""), docD.value().from_crs);
+   }
+ 
+-  if ( pax.asvc and not is_remark_code_exists(pax, "ASVC", pax.asvc.value().from_crs) ) {
+-    pax.rems.emplace_back(CheckIn::TPaxRemItem("ASVC", ""), pax.asvc.value().from_crs);
++  for ( const TASVC& asvc : pax.asvc ) {
++    if ( not is_remark_code_exists(pax, "ASVC", asvc.from_crs) ) {
++      pax.rems.emplace_back(CheckIn::TPaxRemItem("ASVC", ""), asvc.from_crs);
++    }
+   }
+ 
+   if ( pax.tkn_item and not is_remark_code_exists(pax, "TKNE", pax.tkn_item.value().from_crs) ) {
+diff --git a/src/pax_reader.h b/src/pax_reader.h
+index 8ebf6c523..9296508b1 100644
+--- a/src/pax_reader.h
++++ b/src/pax_reader.h
+@@ -204,7 +204,7 @@ struct TPaxInfo {
+   std::optional<int>                      seats_count;
+   std::optional<int>                      reg_no; // PaxesTransitHelper: may be pseudo
+   std::optional<TPaxStatus>               status;
+-  std::optional<TASVC>                    asvc;
++  std::vector<TASVC>                      asvc;
+   std::optional<ASTRA::TClientType>       client_type;
+   std::optional<TTKN>                     tkn_item;
+   std::optional<TETickItem>               eticket_display;
+diff --git a/src/pssweb_api.cc b/src/pssweb_api.cc
+index 621dda196..1bbacb5b6 100644
+--- a/src/pssweb_api.cc
++++ b/src/pssweb_api.cc
+@@ -5482,6 +5482,25 @@ void PssWebInterface::SearchPaxes(XMLRequestCtxt *ctxt, xmlNodePtr reqNode, xmlN
+     }
+ }
+ 
++// ASVC ≠• ØÆØ†§†Ó‚ ¢ <rems> Á•‡•ß PaxInfoToXML (isDisabledRem), ØÆÌ‚Æ¨„ ¢Î™´†§Î¢†•¨ ®Â Æ‚§•´Ï≠Æ.
++static void AsvcRemsToXML(const PaxReader::TPaxInfo& pax, xmlNodePtr paxNode)
++{
++    if ( pax.asvc.empty() ) { return; }
++
++    // ä†™ ® §´Ô Æ·‚†´Ï≠ÎÂ ‡•¨†‡Æ™: ≠•ß†‡•£®·‚‡®‡Æ¢†≠≠Æ£Æ Á®‚†•¨ ®ß °‡Æ≠®, ß†‡•£®·‚‡®‡Æ¢†≠≠Æ£Æ - ®ß ‡•£®·‚‡†Ê®®
++    const bool need_crs = pax.stage == PaxReader::TPaxStage::NotCheckedIn;
++
++    xmlNodePtr remsNode = findNode(paxNode, "rems");
++    if ( not remsNode ) {
++        remsNode = NewTextChild(paxNode, "rems");
++    }
++
++    for ( const PaxReader::TASVC& asvc : pax.asvc ) {
++        if ( asvc.from_crs != need_crs or asvc.item.empty() ) { continue; }
++        CheckIn::TPaxRemItem(asvc.item, false, AstraLocale::OutputLang().get(), applyLang).toXML(remsNode);
++    }
++}
++
+ void PssWebInterface::SelectPax(XMLRequestCtxt *ctxt, xmlNodePtr reqNode, xmlNodePtr resNode)
+ {
+     using namespace pssweb::search;
+@@ -5504,7 +5523,27 @@ void PssWebInterface::SelectPax(XMLRequestCtxt *ctxt, xmlNodePtr reqNode, xmlNod
+     pax_reader.readETicketsDisplay();
+     pax_reader.readBrands();
+ 
+-    pax_reader.erase_if([&pax_id, &params](const PaxReader::TPaxInfo& pax) -> bool {
++    // ä†™ §Æ Ø•‡•ÂÆ§† ≠† PaxReader: ØÆ™†ßÎ¢†•¨ ¢•·Ï ß†™†ß (PNR), † ≠• ‚Æ´Ï™Æ ß†Ø‡ÆË•≠≠Æ£Æ Ø†··†¶®‡†.
++    // Ö·´® ¢ ß†Ø‡Æ·• ß†§†≠ grp_id - Æ£‡†≠®Á®¢†•¨·Ô ‚Æ´Ï™Æ £‡„ØØÆ©.
++    const PaxReader::TPaxInfo* target_pax = pax_reader.getTargetPax();
++    if ( not target_pax ) {
++        throw UserException("MSG.PASSENGERS.NOT_FOUND");
++    }
++
++    const std::optional<GrpId_t> target_grp_id = target_pax->grp_id;
++    const std::optional<PnrId_t> target_pnr_id = target_pax->pnr_id;
++
++    if ( params.grp_id and target_grp_id and params.grp_id != target_grp_id ) {
++        LogWarning(STDLOG) << "Compare grp ids failed. " << params.grp_id.value() << "!=" << target_grp_id.value();
++        return;
++    }
++
++    if ( params.pnr_id and target_pnr_id and params.pnr_id != target_pnr_id ) {
++        LogWarning(STDLOG) << "Compare pnr ids failed. " << params.pnr_id.value() << "!=" << target_pnr_id.value();
++        return;
++    }
++
++    pax_reader.erase_if([&pax_id, &params, target_grp_id, target_pnr_id](const PaxReader::TPaxInfo& pax) -> bool {
+         if ( pax.crs_pr_del and pax.crs_pr_del.value() and pax.stage == PaxReader::TPaxStage::NotCheckedIn ) {
+             return true;
+         }
+@@ -5513,27 +5552,24 @@ void PssWebInterface::SelectPax(XMLRequestCtxt *ctxt, xmlNodePtr reqNode, xmlNod
+             return true;
+         }
+ 
+-        if ( pax.parent_pax_id and pax.parent_pax_id == pax_id ) {
++        if ( pax.pax_id == pax_id ) {
+             return false;
+         }
+ 
+-        if ( pax.pax_id != pax_id ) {
+-            return true;
++        if ( pax.parent_pax_id and pax.parent_pax_id == pax_id ) {
++            return false;
+         }
+ 
+-        if ( params.grp_id and pax.grp_id ) {
+-            if ( params.grp_id != pax.grp_id ) {
+-                return true;
+-            }
++        if ( target_grp_id and pax.grp_id == target_grp_id ) {
++            return false;
+         }
+ 
+-        if ( params.pnr_id and pax.pnr_id ) {
+-            if ( params.pnr_id != pax.pnr_id ) {
+-                return true;
+-            }
++        // grp_id ¢ ß†Ø‡Æ·• ≠• „™†ß†≠ - ØÆ™†ßÎ¢†•¨ ¢·•Â Ø†··†¶®‡Æ¢ ‚Æ£Æ ¶• ß†™†ß†
++        if ( not params.grp_id and target_pnr_id and pax.pnr_id == target_pnr_id ) {
++            return false;
+         }
+ 
+-        return false;
++        return true;
+     });
+ 
+     pax_reader.filterTransits();
+@@ -5545,6 +5581,7 @@ void PssWebInterface::SelectPax(XMLRequestCtxt *ctxt, xmlNodePtr reqNode, xmlNod
+     for ( const auto& [current_pax_id, pax] : pax_reader.getPaxes() ) {
+         xmlNodePtr paxNode = NewTextChild(paxesNode, "pax");
+         PaxInfoToXML(pax, pax_reader, paxNode, curr_pax_num);
++        AsvcRemsToXML(pax, paxNode);
+ 
+         if ( pax.stage == PaxReader::TPaxStage::NotCheckedIn or pax.transit_original_pax_id ) {
+             curr_pax_num++;
+@@ -5575,6 +5612,7 @@ void PssWebInterface::SelectPax(XMLRequestCtxt *ctxt, xmlNodePtr reqNode, xmlNod
+             xmlNodePtr tckinPaxNode = NewTextChild(paxesNode, "pax");
+             NewTextChild(tckinPaxNode, "tckin_pax_id", current_pax_id.get());
+             PaxInfoToXML(it_tckin_pax->second, tckin_pax_reader, tckinPaxNode, curr_pax_num);
++            AsvcRemsToXML(it_tckin_pax->second, tckinPaxNode);
+ 
+             xmlNodePtr tckinPaxSegNode = findNode(tckinPaxNode, "segment");
+             ASSERT(tckinPaxSegNode);
+diff --git a/src/ts/pssweb/select_pax.ts b/src/ts/pssweb/select_pax.ts
+new file mode 100644
+index 000000000..38faf816f
+--- /dev/null
++++ b/src/ts/pssweb/select_pax.ts
+@@ -0,0 +1,1057 @@
++include(ts/macro.ts)
++include(ts/adm_macro.ts)
++include(ts/pssweb/macro.ts)
++include(ts/spp/write_dests_macro.ts)
++include(ts/spp/write_trips_macro.ts)
++include(ts/pnl/pnl_ut_580_461.ts)
++include(ts/pax/checkin_macro.ts)
++
++# meta: suite pssweb
++
++$(defmacro ADL_UT_580_WITH_ASVC
++{$(ADL_UT_580
++{.R/ASVC HI1 G/0AI//ZAVTRAK/A/2988200015229C1
++.R/ASVC HI1 G/BF1//BLINCHIKI/A/2988200015231C1
++.R/ASVC HI1 C/0BS//ZHIVOTNOE V BAGAZH OTDEL DO 23/A/2988200015233C1}
++{.R/ASVC HI1 G/0AI//ZAVTRAK/A/2988200015230C1
++.R/ASVC HI1 A/SPF//VYBOR MESTA/A/2988200015232C1})})
++
++### test #1
++### SelectPax: ¢·• Ø†··†¶®‡Î ß†™†ß† (PNR)
++#########################################################################################
++$(desc_test 1)
++$(init_term)
++$(fill_ckin_rem_types)
++
++$(set today $(date_format %d.%m.%Y +0))
++$(set tomor $(date_format %d.%m.%Y +1))
++
++$(set airline ûí)
++$(set flt_no 461)
++$(set craft íì3)
++$(set bort 65021)
++$(set airp_dep Ççä)
++$(set airp_arv êôç)
++
++$(NEW_SPP_FLIGHT_REQUEST
++{ $(new_spp_point $(get airline) $(get flt_no) $(get craft) $(get bort) ""                   $(get airp_dep) "$(get tomor) 16:00")
++  $(new_spp_point_last             "$(get tomor) 21:20" $(get airp_arv) ) })
++
++$(PNL_UT_461)
++
++$(set point_dep $(get_point_dep_for_flight $(get airline) $(get flt_no) "" $(yymmdd +1) $(get airp_dep)))
++$(set point_arv $(get_next_trip_point_id $(get point_dep)))
++
++$(set pax_id_kotova $(get_pax_id $(get point_dep) KOTOVA IRINA))
++$(set pnr_id_kotova $(get_single_pnr_id $(get pax_id_kotova)))
++
++$(SELECT_PAX $(get pax_id_kotova) capture=on)
++>> lines=auto
++    <paxes>
++      <pax ref='P1'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>IRINA</name>
++        <surname>KOTOVA</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <ticket_no>2982410821479</ticket_no>
++        <coupon_no>2</coupon_no>
++        <ticket_rem>TKNE</ticket_rem>
++        <ticket_confirm>0</ticket_confirm>
++        <pax_type>pass</pax_type>
++        <docs>
++          <doc num='1' main='1'>
++            <type>P</type>
++            <issue_country>RUS</issue_country>
++            <no>7774441110</no>
++            <nationality>RUS</nationality>
++            <birth_date>01.05.1976 00:00:00</birth_date>
++            <gender>F</gender>
++            <surname>KOTOVA</surname>
++            <first_name>IRINA</first_name>
++          </doc>
++        </docs>
++        <gender>F</gender>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>CTCE</rem_code>
++            <rem_text>CTCE TEST//TEST.RU</rem_text>
++          </rem>
++          <rem>
++            <rem_code>FOID</rem_code>
++            <rem_text>FOID PP7774441110</rem_text>
++          </rem>
++          <rem>
++            <rem_code>OTHS</rem_code>
++            <rem_text>OTHS HK1 DOCS/7774441110/PS</rem_text>
++          </rem>
++          <rem>
++            <rem_code>PCTC</rem_code>
++            <rem_text>PCTC /74951234567</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P2'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>IRINA</name>
++        <surname>MOTOVA</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <ticket_no>2982410821480</ticket_no>
++        <coupon_no>2</coupon_no>
++        <ticket_rem>TKNE</ticket_rem>
++        <ticket_confirm>0</ticket_confirm>
++        <pax_type>pass</pax_type>
++        <docs>
++          <doc num='1' main='1'>
++            <type>P</type>
++            <issue_country>RUS</issue_country>
++            <no>7774441110</no>
++            <nationality>RUS</nationality>
++            <birth_date>01.05.1976 00:00:00</birth_date>
++            <gender>F</gender>
++            <surname>MOTOVA</surname>
++            <first_name>IRINA</first_name>
++          </doc>
++        </docs>
++        <gender>F</gender>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>CTCE</rem_code>
++            <rem_text>CTCE TEST//TEST.RU</rem_text>
++          </rem>
++          <rem>
++            <rem_code>FOID</rem_code>
++            <rem_text>FOID PP7774441110</rem_text>
++          </rem>
++          <rem>
++            <rem_code>OTHS</rem_code>
++            <rem_text>OTHS HK1 DOCS/7774441110/PS</rem_text>
++          </rem>
++          <rem>
++            <rem_code>PCTC</rem_code>
++            <rem_text>PCTC /74951234567</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P3'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>èÖêÇõâ</name>
++        <surname>Çáêéëãõâ</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>INFT</rem_code>
++            <rem_text>INFT HK1 21îÖÇ21 åãÄÑÖçÖñ/èÖêÇõâ</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P4'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>èÖêÇõâ</name>
++        <surname>åãÄÑÖçÖñ</surname>
++        <seats>0</seats>
++        <parent_pax_id>...</parent_pax_id>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>êå</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P5'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>Çíéêéâ</name>
++        <surname>Çáêéëãõâ</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>INFT</rem_code>
++            <rem_text>INFT HK1 åãÄÑÖçÖñ/Çíéêéâ 22îÖÇ22</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P6'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>Çíéêéâ</name>
++        <surname>åãÄÑÖçÖñ</surname>
++        <seats>0</seats>
++        <parent_pax_id>...</parent_pax_id>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>êå</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P7'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>íêÖíàâ</name>
++        <surname>Çáêéëãõâ</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>INFT</rem_code>
++            <rem_text>INFT HK1 23îÖÇ23 åãÄÑÖçÖñ/íêÖíàâ</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P8'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>íêÖíàâ</name>
++        <surname>åãÄÑÖçÖñ</surname>
++        <seats>0</seats>
++        <parent_pax_id>...</parent_pax_id>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>êå</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P9'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>èÖêÇõâ</name>
++        <surname>êÖÅÖçéä</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P10'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>Çíéêéâ</name>
++        <surname>êÖÅÖçéä</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P11'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>461</flt_no>
++          <scd_out_utc>... 13:00:00</scd_out_utc>
++          <scd_out_local>... 16:00:00</scd_out_local>
++          <airp_dep>Ççä</airp_dep>
++          <airp_arv>êôç</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>íêÖíàâ</name>
++        <surname>êÖÅÖçéä</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <inward_transfer>
++          <segment num='-1'>
++            <airline>ûí</airline>
++            <flt_no>580</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>ëéó</airp_dep>
++            <airp_arv>Ççä</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </inward_transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++    </paxes>
++
++%%
++### test #2
++### SelectPax: ASVC
++#########################################################################################
++$(desc_test 2)
++$(init_term)
++$(fill_ckin_rem_types)
++
++$(set today $(date_format %d.%m.%Y +0))
++$(set tomor $(date_format %d.%m.%Y +1))
++
++$(set airline ûí)
++$(set flt_no 580)
++$(set craft 735)
++$(set bort 65020)
++$(set airp_dep ëéó)
++$(set airp_arv Ççä)
++
++$(NEW_SPP_FLIGHT_REQUEST
++{ $(new_spp_point $(get airline) $(get flt_no) $(get craft) $(get bort) ""                   $(get airp_dep) "$(get tomor) 12:00")
++  $(new_spp_point_last             "$(get tomor) 15:00" $(get airp_arv) ) })
++
++$(PNL_UT_580)
++$(ADL_UT_580_WITH_ASVC)
++
++$(set point_dep $(get_point_dep_for_flight $(get airline) $(get flt_no) "" $(yymmdd +1) $(get airp_dep)))
++
++$(set pax_id_kotova $(get_pax_id $(get point_dep) KOTOVA IRINA))
++
++$(db_dump_table CRS_PAX_ASVC fields="pax_id,rem_status,rfic,rfisc,service_quantity,ssr_code,service_name,emd_type,emd_no,emd_coupon" where="pax_id=$(get pax_id_kotova)" order="emd_no")
++
++$(SELECT_PAX $(get pax_id_kotova) capture=on)
++>> lines=auto
++    <paxes>
++      <pax ref='P1'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>IRINA</name>
++        <surname>KOTOVA</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <ticket_no>2982410821479</ticket_no>
++        <coupon_no>1</coupon_no>
++        <ticket_rem>TKNE</ticket_rem>
++        <ticket_confirm>0</ticket_confirm>
++        <pax_type>pass</pax_type>
++        <docs>
++          <doc num='1' main='1'>
++            <type>P</type>
++            <issue_country>RUS</issue_country>
++            <no>7774441110</no>
++            <nationality>RUS</nationality>
++            <birth_date>01.05.1976 00:00:00</birth_date>
++            <gender>F</gender>
++            <surname>KOTOVA</surname>
++            <first_name>IRINA</first_name>
++          </doc>
++        </docs>
++        <gender>F</gender>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>FOID</rem_code>
++            <rem_text>FOID PP7774441110</rem_text>
++          </rem>
++          <rem>
++            <rem_code>ASVC</rem_code>
++            <rem_text>ASVC HI1 G/0AI//ZAVTRAK/A/2988200015229C1</rem_text>
++          </rem>
++          <rem>
++            <rem_code>ASVC</rem_code>
++            <rem_text>ASVC HI1 G/BF1//BLINCHIKI/A/2988200015231C1</rem_text>
++          </rem>
++          <rem>
++            <rem_code>ASVC</rem_code>
++            <rem_text>ASVC HI1 C/0BS//ZHIVOTNOE V BAGAZH OTDEL DO 23/A/2988200015233C1</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P2'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>IRINA</name>
++        <surname>MOTOVA</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <ticket_no>2982410821480</ticket_no>
++        <coupon_no>1</coupon_no>
++        <ticket_rem>TKNE</ticket_rem>
++        <ticket_confirm>0</ticket_confirm>
++        <pax_type>pass</pax_type>
++        <docs>
++          <doc num='1' main='1'>
++            <type>P</type>
++            <issue_country>RUS</issue_country>
++            <no>7774441110</no>
++            <nationality>RUS</nationality>
++            <birth_date>01.05.1976 00:00:00</birth_date>
++            <gender>F</gender>
++            <surname>MOTOVA</surname>
++            <first_name>IRINA</first_name>
++          </doc>
++        </docs>
++        <gender>F</gender>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>FOID</rem_code>
++            <rem_text>FOID PP7774441110</rem_text>
++          </rem>
++          <rem>
++            <rem_code>ASVC</rem_code>
++            <rem_text>ASVC HI1 G/0AI//ZAVTRAK/A/2988200015230C1</rem_text>
++          </rem>
++          <rem>
++            <rem_code>ASVC</rem_code>
++            <rem_text>ASVC HI1 A/SPF//VYBOR MESTA/A/2988200015232C1</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P3'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>èÖêÇõâ</name>
++        <surname>Çáêéëãõâ</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>INFT</rem_code>
++            <rem_text>INFT HK1 21îÖÇ21 åãÄÑÖçÖñ/èÖêÇõâ</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P4'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>èÖêÇõâ</name>
++        <surname>åãÄÑÖçÖñ</surname>
++        <seats>0</seats>
++        <parent_pax_id>...</parent_pax_id>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>êå</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P5'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>Çíéêéâ</name>
++        <surname>Çáêéëãõâ</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>INFT</rem_code>
++            <rem_text>INFT HK1 åãÄÑÖçÖñ/Çíéêéâ 22îÖÇ22</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P6'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>Çíéêéâ</name>
++        <surname>åãÄÑÖçÖñ</surname>
++        <seats>0</seats>
++        <parent_pax_id>...</parent_pax_id>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>êå</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P7'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>íêÖíàâ</name>
++        <surname>Çáêéëãõâ</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++        <rems>
++          <rem>
++            <rem_code>INFT</rem_code>
++            <rem_text>INFT HK1 23îÖÇ23 åãÄÑÖçÖñ/íêÖíàâ</rem_text>
++          </rem>
++        </rems>
++      </pax>
++      <pax ref='P8'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>íêÖíàâ</name>
++        <surname>åãÄÑÖçÖñ</surname>
++        <seats>0</seats>
++        <parent_pax_id>...</parent_pax_id>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>êå</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P9'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>èÖêÇõâ</name>
++        <surname>êÖÅÖçéä</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P10'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>Çíéêéâ</name>
++        <surname>êÖÅÖçéä</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++      <pax ref='P11'>
++        <segment>
++          <point_dep>...</point_dep>
++          <point_arv>...</point_arv>
++          <airline>ûí</airline>
++          <flt_no>580</flt_no>
++          <scd_out_utc>... 09:00:00</scd_out_utc>
++          <scd_out_local>... 12:00:00</scd_out_local>
++          <airp_dep>ëéó</airp_dep>
++          <airp_arv>Ççä</airp_arv>
++          <class>ù</class>
++          <subclass>ù</subclass>
++        </segment>
++        <pax_id>...</pax_id>
++        <pnr_id>...</pnr_id>
++        <name>íêÖíàâ</name>
++        <surname>êÖÅÖçéä</surname>
++        <seats>1</seats>
++        <subclass>ù</subclass>
++        <cabin_class>ù</cabin_class>
++        <pnr_addr>054C82</pnr_addr>
++        <transfer>
++          <segment num='1'>
++            <airline>ûí</airline>
++            <flt_no>461</flt_no>
++            <scd_out_date_local>...</scd_out_date_local>
++            <airp_dep>Ççä</airp_dep>
++            <airp_arv>êôç</airp_arv>
++            <subclass>ù</subclass>
++          </segment>
++        </transfer>
++        <pax_type>pass</pax_type>
++        <pers_type>Çá</pers_type>
++        <status>not_checked</status>
++        <booking_status>R</booking_status>
++      </pax>
++    </paxes>

@@ -1,0 +1,8 @@
+*.h diff=cp866
+*.cc diff=cp866
+*.cpp diff=cp866
+*.ts diff=cp866
+*.log diff=cp866
+*.ldr diff=cp866
+*.pl diff=cp866
+*.dat diff=cp866

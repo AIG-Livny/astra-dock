@@ -34,3 +34,4 @@ curl
 openssh-server
 gdb
 expect
+tmux

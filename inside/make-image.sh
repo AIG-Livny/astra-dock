@@ -83,5 +83,9 @@ chown -R $DOCK_USER $(dirname $APP_RUN_PATH)
 # Подключаем общий компонент после создания пользователя
 source $COMMON_INSIDE_PATH/make-image
 
+# Git attributes для cp866
+mkdir -p /home/$DOCK_USER/.config/git
+ln -s $INSIDE_PATH/attributes /home/$DOCK_USER/.config/git/attributes
+
 # Права на файлы передаём пользователю
 chown -R $DOCK_USER /home/$DOCK_USER
